@@ -304,11 +304,19 @@
         <div class="stat-label">已擊破</div>
         <div class="stat-value" id="kills-value">0 / 6</div>
       </div>
+      <div>
+        <div class="stat-label">波次</div>
+        <div class="stat-value" id="wave-value">1 / 3</div>
+      </div>
+      <div>
+        <div class="stat-label">分數</div>
+        <div class="stat-value" id="score-value">0</div>
+      </div>
     </div>
   </div>
   <div id="ammo-hud" aria-live="polite" aria-atomic="true">
     <div class="ammo-label">彈藥</div>
-    <div class="ammo-count"><span id="ammo-current">6</span><span class="ammo-total"> / 6</span></div>
+    <div class="ammo-count"><span id="ammo-current">12</span><span class="ammo-total"> / 12</span></div>
     <div id="ammo-state">備用彈藥 ∞</div>
     <div class="reload-track"><div id="reload-bar"></div></div>
   </div>
@@ -316,12 +324,12 @@
   <div id="damage-flash" aria-hidden="true"></div>
   <div id="kill-flash" aria-hidden="true"></div>
   <div id="combat-notice" aria-live="polite"></div>
-  <div id="hint">WASD 移動 <span aria-hidden="true">·</span> 滑鼠瞄準 <span aria-hidden="true">·</span> 左鍵射擊 <span aria-hidden="true">·</span> R 換彈 <span aria-hidden="true">·</span> ESC 暫停</div>
+  <div id="hint">WASD 移動 <span aria-hidden="true">·</span> 滑鼠瞄準 <span aria-hidden="true">·</span> 左鍵射擊 <span aria-hidden="true">·</span> R 換彈 <span aria-hidden="true">·</span> E 補彈 <span aria-hidden="true">·</span> ESC 暫停</div>
   <section id="overlay" aria-labelledby="overlay-title">
     <div class="panel">
       <p class="eyebrow">SIMULATION 01 · COMBAT TRAINING</p>
       <h1 id="overlay-title">Neon Sentinel</h1>
-      <p id="overlay-copy">清除訓練場中的 6 台不同型機器人。準備好就進入模擬。</p>
+      <p id="overlay-copy">連續清除 3 波機器人，擊破敵人可得分並恢復生命。準備好就進入模擬。</p>
       <div class="controls">
         <span><kbd class="key">W A S D</kbd> 移動</span>
         <span><kbd class="key">滑鼠</kbd> 瞄準</span>
@@ -333,8 +341,17 @@
     </div>
   </section>
 
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.159.0/examples/jsm/"
+      }
+    }
+  </script>
   <script type="module">
-    import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.module.js";
+    import * as THREE from "three";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
     (() => {
       const mount = document.querySelector("#game");
@@ -345,6 +362,8 @@
       const healthValue = document.querySelector("#health-value");
       const healthBar = document.querySelector("#health-bar");
       const killsValue = document.querySelector("#kills-value");
+      const waveValue = document.querySelector("#wave-value");
+      const scoreValue = document.querySelector("#score-value");
       const ammoHud = document.querySelector("#ammo-hud");
       const ammoCurrent = document.querySelector("#ammo-current");
       const ammoState = document.querySelector("#ammo-state");
@@ -354,25 +373,32 @@
       const killFlash = document.querySelector("#kill-flash");
       const hint = document.querySelector("#hint");
       const combatNotice = document.querySelector("#combat-notice");
-      const enemyRoster = [
-        { type: "scout", x: -7, z: -7 },
-        { type: "assault", x: 0, z: -10 },
-        { type: "scout", x: 7, z: -7 },
-        { type: "assault", x: -8, z: 1 },
-        { type: "heavy", x: 8, z: 1 },
-        { type: "heavy", x: 0, z: -14 }
+      const waveCount = 3;
+      const spawnPoints = [
+        [-7, -7], [0, -10], [7, -7], [-8, 1], [8, 1], [0, -14],
+        [-12, -4], [12, -4], [-12, 5], [12, 5]
       ];
-      const enemyCount = enemyRoster.length;
-      const magazineSize = 6;
+      const waveTypes = [
+        ["scout", "assault", "scout", "assault", "heavy", "heavy"],
+        ["scout", "scout", "assault", "assault", "heavy", "heavy", "scout", "assault"],
+        ["scout", "assault", "scout", "assault", "heavy", "heavy", "scout", "assault", "heavy", "scout"]
+      ];
+      const magazineSize = 12;
       const reloadDuration = 1.4;
 
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(0x07111b);
-      scene.fog = new THREE.Fog(0x07111b, 18, 48);
+      scene.background = new THREE.Color(0x10202b);
+      scene.fog = new THREE.Fog(0x10202b, 18, 52);
 
       const camera = new THREE.PerspectiveCamera(76, window.innerWidth / window.innerHeight, 0.1, 100);
       camera.position.set(0, 1.65, 8);
       camera.rotation.order = "YXZ";
+
+      const weaponHolder = new THREE.Group();
+      weaponHolder.position.set(0.36, -0.28, -0.72);
+      weaponHolder.rotation.set(-0.04, -0.08, 0);
+      camera.add(weaponHolder);
+      scene.add(camera);
 
       const renderer = new THREE.WebGLRenderer({ antialias: true });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
@@ -387,9 +413,26 @@
       keyLight.position.set(-5, 10, 5);
       scene.add(keyLight);
 
+      const gltfLoader = new GLTFLoader();
+      gltfLoader.load(
+        "assets/kenney_blaster-kit_2.1/Models/GLB format/blaster-a.glb",
+        (gltf) => {
+          const weapon = gltf.scene;
+          weapon.scale.setScalar(0.55);
+          weapon.rotation.y = Math.PI;
+          weapon.traverse((object) => {
+            if (object.isMesh) {
+              object.castShadow = false;
+              object.renderOrder = 10;
+            }
+          });
+          weaponHolder.add(weapon);
+        }
+      );
+
       const floor = new THREE.Mesh(
         new THREE.PlaneGeometry(34, 34),
-        new THREE.MeshStandardMaterial({ color: 0x122431, roughness: 0.82, metalness: 0.3 })
+        new THREE.MeshStandardMaterial({ color: 0x26343a, roughness: 0.72, metalness: 0.48 })
       );
       floor.rotation.x = -Math.PI / 2;
       floor.position.y = -0.035;
@@ -401,12 +444,12 @@
       const arena = new THREE.Group();
       scene.add(arena);
       const wallMaterial = new THREE.MeshStandardMaterial({
-        color: 0x182b39, roughness: 0.55, metalness: 0.65,
-        emissive: 0x06121a, emissiveIntensity: 0.6
+        color: 0x35444a, roughness: 0.48, metalness: 0.72,
+        emissive: 0x11191d, emissiveIntensity: 0.4
       });
       const trimMaterial = new THREE.MeshStandardMaterial({
-        color: 0x1e7181, emissive: 0x087d91, emissiveIntensity: 1.4,
-        roughness: 0.35, metalness: 0.45
+        color: 0xa26332, emissive: 0x5b3218, emissiveIntensity: 0.8,
+        roughness: 0.46, metalness: 0.58
       });
 
       function addBox(parent, size, position, material) {
@@ -435,6 +478,71 @@
         addBox(arena, [1.2, 4.2, 1.2], [x, 2.1, z], pillarMaterial);
         addBox(arena, [1.3, 0.1, 1.3], [x, 4.22, z], pillarLight);
       }
+
+      const industrialScenes = new THREE.Group();
+      industrialScenes.name = "IndustrialCityKit";
+      scene.add(industrialScenes);
+
+      function loadIndustrialModel(fileName, x, z, scale, rotationY = 0) {
+        gltfLoader.load(
+          `assets/kenney_city-kit-industrial_2.0 (1)/Models/GLB format/${fileName}`,
+          (gltf) => {
+            const model = gltf.scene;
+            model.position.set(x, 0, z);
+            model.scale.setScalar(scale);
+            model.rotation.y = rotationY;
+            model.traverse((object) => {
+              if (object.isMesh) {
+                object.castShadow = false;
+                object.receiveShadow = true;
+              }
+            });
+            industrialScenes.add(model);
+          }
+        );
+      }
+
+      loadIndustrialModel("building-a.glb", -13.8, -14.8, 4.5, 0);
+      loadIndustrialModel("building-c.glb", 13.8, -14.8, 4.5, 0);
+      loadIndustrialModel("building-f.glb", -15.2, -7.5, 4.3, Math.PI / 2);
+      loadIndustrialModel("building-k.glb", 15.2, -7.5, 4.3, -Math.PI / 2);
+      loadIndustrialModel("building-b.glb", -15.2, 8, 4.3, Math.PI / 2);
+      loadIndustrialModel("building-e.glb", 15.2, 8, 4.3, -Math.PI / 2);
+      loadIndustrialModel("chimney-medium.glb", -13.8, 14.8, 4.2, 0);
+      loadIndustrialModel("water-tower.glb", 13.8, 14.8, 3.3, 0);
+      loadIndustrialModel("shipping-container-a.glb", -9.5, 12.2, 2.9, Math.PI / 2);
+      loadIndustrialModel("shipping-container-b.glb", -7.8, 12.2, 2.9, Math.PI / 2);
+      loadIndustrialModel("shipping-container-c.glb", 9.2, 12.2, 2.9, Math.PI / 2);
+      loadIndustrialModel("detail-tank.glb", -12.5, 4.8, 2.7, 0);
+      loadIndustrialModel("solar-panel-landscape-group.glb", 10.8, 4.8, 2.5, Math.PI / 2);
+      loadIndustrialModel("building-d.glb", -4.5, -3.5, 2.8, Math.PI / 2);
+      loadIndustrialModel("building-h.glb", 4.5, 3.5, 2.8, -Math.PI / 2);
+      loadIndustrialModel("shipping-container-b.glb", 0, 6.8, 2.1, 0);
+      loadIndustrialModel("detail-tank-large.glb", -7.5, 7.5, 1.8, 0);
+      loadIndustrialModel("chimney-basic.glb", 7.5, -7.5, 2.2, 0);
+
+      const ammoCrates = [];
+      const cratePositions = [[-5, 5], [5, -5]];
+      cratePositions.forEach(([x, z]) => {
+        gltfLoader.load(
+          "assets/kenney_blaster-kit_2.1/Models/GLB format/crate-medium.glb",
+          (gltf) => {
+            const crate = gltf.scene;
+            crate.position.set(x, 0, z);
+            crate.scale.setScalar(1.25);
+            crate.rotation.y = x > 0 ? -Math.PI / 4 : Math.PI / 4;
+            crate.traverse((object) => {
+              if (object.isMesh) {
+                object.userData.ammoCrate = crate;
+              }
+            });
+            crate.userData.used = false;
+            crate.userData.basePosition = crate.position.clone();
+            scene.add(crate);
+            ammoCrates.push(crate);
+          }
+        );
+      });
 
       const enemies = [];
       const impactParticles = [];
@@ -465,6 +573,7 @@
         root.userData.health = stats.health;
         root.userData.maxHealth = stats.health;
         root.userData.lastAttack = 0;
+        root.userData.warningVisible = false;
 
         const bodyMaterial = new THREE.MeshStandardMaterial({
           color: stats.body, roughness: 0.34, metalness: 0.74
@@ -492,6 +601,40 @@
           addBox(root, [1.22, 0.32, 0.72], [0, 1.2, -0.06], armorMaterial);
         }
 
+        const healthBar = new THREE.Group();
+        healthBar.position.set(0, type === "heavy" ? 3.05 : 2.75, 0);
+        const healthBack = new THREE.Mesh(
+          new THREE.PlaneGeometry(1.05, 0.11),
+          new THREE.MeshBasicMaterial({ color: 0x26343d, transparent: true, opacity: 0.92, depthTest: false })
+        );
+        healthBack.renderOrder = 20;
+        const healthFill = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.97, 0.07),
+          new THREE.MeshBasicMaterial({ color: type === "heavy" ? 0xffc15c : type === "assault" ? 0xff5472 : 0x62ffe0, depthTest: false })
+        );
+        healthFill.position.z = 0.01;
+        healthFill.renderOrder = 21;
+        healthBar.add(healthBack, healthFill);
+        root.add(healthBar);
+        root.userData.healthBar = healthBar;
+        root.userData.healthFill = healthFill;
+
+        const warningRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.72, 0.92, 32),
+          new THREE.MeshBasicMaterial({
+            color: 0xff4f68,
+            transparent: true,
+            opacity: 0,
+            side: THREE.DoubleSide,
+            depthWrite: false
+          })
+        );
+        warningRing.rotation.x = -Math.PI / 2;
+        warningRing.position.y = 0.025;
+        warningRing.visible = false;
+        root.add(warningRing);
+        root.userData.warningRing = warningRing;
+
         root.traverse((object) => {
           if (object.isMesh) object.userData.enemy = root;
         });
@@ -500,7 +643,24 @@
       }
 
       function spawnEnemies() {
-        enemyRoster.forEach(({ type, x, z }) => createRobot(type, x, z));
+        const types = waveTypes[wave - 1];
+        enemyCount = types.length;
+        killsInWave = 0;
+        types.forEach((type, index) => {
+          const [x, z] = spawnPoints[index];
+          createRobot(type, x, z);
+        });
+      }
+
+      function updateEnemyHealthBar(enemy) {
+        const fill = enemy.userData.healthFill;
+        if (!fill) return;
+        const ratio = Math.max(0, enemy.userData.health / enemy.userData.maxHealth);
+        fill.scale.x = ratio;
+        fill.position.x = -(0.485 * (1 - ratio));
+        fill.material.color.setHex(ratio <= 0.34 ? 0xff4f68 : enemy.userData.type === "heavy"
+          ? 0xffc15c
+          : enemy.userData.type === "assault" ? 0xff5472 : 0x62ffe0);
       }
 
       function disposeRobot(robot) {
@@ -556,8 +716,6 @@
         }
       }
 
-      spawnEnemies();
-
       const raycaster = new THREE.Raycaster();
       const clock = new THREE.Clock();
       const keys = new Set();
@@ -566,6 +724,12 @@
       let pitch = 0;
       let health = 100;
       let kills = 0;
+      let killsInWave = 0;
+      let totalKills = 0;
+      let score = 0;
+      let wave = 1;
+      let enemyCount = waveTypes[0].length;
+      let waveBreakRemaining = 0;
       let ammoInMagazine = magazineSize;
       let started = false;
       let running = false;
@@ -582,19 +746,23 @@
       let tracer = null;
       let tracerTimer = 0;
 
+      spawnEnemies();
+
       function updateHud() {
         healthValue.textContent = String(health);
         healthBar.style.width = `${health}%`;
         healthBar.style.background = health <= 30
           ? "linear-gradient(90deg, #ff3d61, #ff8e9f)"
           : "linear-gradient(90deg, #42e5bd, #a5ffe9)";
-        killsValue.textContent = `${kills} / ${enemyCount}`;
+        killsValue.textContent = `${killsInWave} / ${enemyCount}`;
+        waveValue.textContent = `${wave} / ${waveCount}`;
+        scoreValue.textContent = String(score);
       }
 
       function updateAmmoHud() {
         ammoCurrent.textContent = String(ammoInMagazine);
         ammoState.textContent = isReloading ? "換彈中" : "備用彈藥 ∞";
-        ammoHud.classList.toggle("low", ammoInMagazine <= 3 && !isReloading);
+        ammoHud.classList.toggle("low", ammoInMagazine <= 4 && !isReloading);
         ammoHud.classList.toggle("reloading", isReloading);
         reloadBar.style.width = isReloading
           ? `${Math.max(0, 1 - reloadRemaining / reloadDuration) * 100}%`
@@ -617,17 +785,23 @@
       function resetGame() {
         for (const enemy of enemies) disposeRobot(enemy);
         enemies.length = 0;
-        spawnEnemies();
+        for (const crate of ammoCrates) crate.userData.used = false;
         camera.position.set(0, 1.65, 8);
         yaw = 0;
         pitch = 0;
         camera.rotation.set(0, 0, 0);
         health = 100;
         kills = 0;
+        killsInWave = 0;
+        totalKills = 0;
+        score = 0;
+        wave = 1;
+        waveBreakRemaining = 0;
         ammoInMagazine = magazineSize;
         isReloading = false;
         reloadRemaining = 0;
         combatNotice.classList.remove("visible");
+        spawnEnemies();
         updateHud();
         updateAmmoHud();
       }
@@ -660,7 +834,7 @@
             if (!started || gameOver) return;
             pointerLockFallback = true;
             running = true;
-            hint.textContent = "WASD 移動 · 按住左鍵拖曳瞄準 · 左鍵射擊 · ESC 暫停";
+            hint.textContent = "WASD 移動 · 按住左鍵拖曳瞄準 · 左鍵射擊 · R 換彈 · E 補彈 · ESC 暫停";
             overlay.hidden = true;
           });
         }
@@ -695,6 +869,10 @@
           event.preventDefault();
           if (!event.repeat) startReload();
         }
+        if (event.code === "KeyE") {
+          event.preventDefault();
+          if (!event.repeat) useNearbyAmmoCrate();
+        }
         if (event.code === "Escape" && running && pointerLockFallback
           && document.pointerLockElement !== renderer.domElement) {
           running = false;
@@ -712,6 +890,23 @@
         reloadRemaining = reloadDuration;
         updateAmmoHud();
         showCombatNotice("換彈中", reloadDuration);
+      }
+
+      function useNearbyAmmoCrate() {
+        if (!running) return;
+        for (const crate of ammoCrates) {
+          const distance = camera.position.distanceTo(crate.position);
+          if (distance > 3 || crate.userData.used) continue;
+          crate.userData.used = true;
+          isReloading = false;
+          reloadRemaining = 0;
+          ammoInMagazine = magazineSize;
+          updateAmmoHud();
+          crate.rotation.z = 0.05;
+          showCombatNotice("彈藥箱已補彈", 1.2);
+          return;
+        }
+        showCombatNotice("靠近彈藥箱再按 E", 1.2);
       }
 
       function shoot() {
@@ -744,6 +939,7 @@
         if (hitEnemy) {
           const hitStats = enemyTypes[hitEnemy.userData.type];
           hitEnemy.userData.health -= 1;
+          updateEnemyHealthBar(hitEnemy);
           createParticleBurst(intersections[0].point, hitStats.effectColor, 7, 2.8, 0.32);
           crosshair.classList.remove("kill");
           crosshair.classList.add("hit");
@@ -766,8 +962,21 @@
             const index = enemies.indexOf(hitEnemy);
             if (index >= 0) enemies.splice(index, 1);
             kills += 1;
+            killsInWave += 1;
+            totalKills += 1;
+            const reward = hitEnemy.userData.type === "heavy" ? 300 : hitEnemy.userData.type === "assault" ? 200 : 100;
+            score += reward;
+            const healed = Math.min(5, 100 - health);
+            health = Math.min(100, health + healed);
             updateHud();
-            if (enemies.length === 0) endGame(true);
+            showCombatNotice(`${hitEnemy.userData.typeName} 已擊破 · +${reward} 分 · 生命 +${healed}`, 1.2);
+            if (enemies.length === 0) {
+              if (wave >= waveCount) {
+                endGame(true);
+              } else {
+                beginWaveBreak();
+              }
+            }
           }
         }
       }
@@ -789,11 +998,36 @@
         if (health === 0) endGame(false);
       }
 
+      function beginWaveBreak() {
+        waveBreakRemaining = 3;
+        health = Math.min(100, health + 10);
+        ammoInMagazine = magazineSize;
+        isReloading = false;
+        reloadRemaining = 0;
+        for (const crate of ammoCrates) crate.userData.used = false;
+        updateHud();
+        updateAmmoHud();
+        showCombatNotice(`第 ${wave} 波完成 · 下一波獎勵：生命 +10、彈藥補滿`, 3);
+      }
+
       function update(delta, elapsed) {
         updateParticleBursts(delta);
         if (killFlashTimer > 0) {
           killFlashTimer -= delta;
           if (killFlashTimer <= 0) killFlash.classList.remove("active");
+        }
+        if (waveBreakRemaining > 0) {
+          waveBreakRemaining -= delta;
+          if (waveBreakRemaining > 0) {
+            showCombatNotice(`第 ${wave} 波完成 · ${Math.ceil(waveBreakRemaining)} 秒後進入第 ${wave + 1} 波`, 0.2);
+          } else {
+            wave += 1;
+            waveBreakRemaining = 0;
+            spawnEnemies();
+            updateHud();
+            showCombatNotice(`第 ${wave} 波開始`, 1.5);
+          }
+          return;
         }
         if (!running) return;
 
@@ -829,14 +1063,37 @@
           const dz = camera.position.z - enemy.position.z;
           const distance = Math.hypot(dx, dz);
           enemy.rotation.y = Math.atan2(dx, dz);
+          if (enemy.userData.healthBar) {
+            enemy.userData.healthBar.lookAt(camera.position);
+          }
           if (distance > stats.attackRange) {
             const step = Math.min(stats.speed * delta, distance - stats.attackRange);
             enemy.position.x += (dx / distance) * step;
             enemy.position.z += (dz / distance) * step;
-          } else if (elapsed - enemy.userData.lastAttack > stats.attackInterval) {
-            enemy.userData.lastAttack = elapsed;
-            damagePlayer(stats.damage);
-            if (!running) break;
+            enemy.userData.warningRing.visible = false;
+            enemy.userData.warningVisible = false;
+          } else {
+            const timeUntilAttack = stats.attackInterval - (elapsed - enemy.userData.lastAttack);
+            const warningRing = enemy.userData.warningRing;
+            if (timeUntilAttack > 0 && timeUntilAttack <= 0.75) {
+              warningRing.visible = true;
+              const pulse = 0.65 + Math.sin(elapsed * 12) * 0.35;
+              warningRing.material.opacity = pulse;
+              warningRing.scale.setScalar(0.92 + pulse * 0.12);
+              if (!enemy.userData.warningVisible) {
+                enemy.userData.warningVisible = true;
+                showCombatNotice(`${enemy.userData.typeName} 攻擊預警！`, 0.7);
+              }
+            } else if (timeUntilAttack <= 0) {
+              warningRing.visible = false;
+              enemy.userData.warningVisible = false;
+              enemy.userData.lastAttack = elapsed;
+              damagePlayer(stats.damage);
+              if (!running) break;
+            } else {
+              warningRing.visible = false;
+              enemy.userData.warningVisible = false;
+            }
           }
         }
 
