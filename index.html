@@ -437,12 +437,15 @@
       floor.rotation.x = -Math.PI / 2;
       floor.position.y = -0.035;
       scene.add(floor);
+      floor.visible = false;
       const grid = new THREE.GridHelper(34, 34, 0x25859a, 0x173445);
       grid.position.y = 0.006;
       scene.add(grid);
+      grid.visible = false;
 
       const arena = new THREE.Group();
       scene.add(arena);
+      arena.visible = false;
       const wallMaterial = new THREE.MeshStandardMaterial({
         color: 0x35444a, roughness: 0.48, metalness: 0.72,
         emissive: 0x11191d, emissiveIntensity: 0.4
@@ -482,6 +485,7 @@
       const industrialScenes = new THREE.Group();
       industrialScenes.name = "IndustrialCityKit";
       scene.add(industrialScenes);
+      industrialScenes.visible = false;
 
       function loadIndustrialModel(fileName, x, z, scale, rotationY = 0) {
         gltfLoader.load(
@@ -520,6 +524,61 @@
       loadIndustrialModel("shipping-container-b.glb", 0, 6.8, 2.1, 0);
       loadIndustrialModel("detail-tank-large.glb", -7.5, 7.5, 1.8, 0);
       loadIndustrialModel("chimney-basic.glb", 7.5, -7.5, 2.2, 0);
+
+      const postwarCity = new THREE.Group();
+      postwarCity.name = "PostwarCity";
+      scene.add(postwarCity);
+      const postwarCityFillSize = 34;
+      let postwarCityLoaded = false;
+      const groundRaycaster = new THREE.Raycaster();
+
+      function groundHeightAt(x, z) {
+        if (!postwarCityLoaded) return 0;
+        groundRaycaster.set(
+          new THREE.Vector3(x, 1000, z),
+          new THREE.Vector3(0, -1, 0)
+        );
+        groundRaycaster.far = 2000;
+        const hits = groundRaycaster.intersectObject(postwarCity, true);
+        if (hits.length === 0) return 0;
+
+        hits.sort((a, b) => a.point.y - b.point.y);
+        return hits[0].point.y;
+      }
+
+      gltfLoader.load(
+        "assets/postwar_city_-_exterior_scene.glb",
+        (gltf) => {
+          const model = gltf.scene;
+          model.updateMatrixWorld(true);
+
+          const bounds = new THREE.Box3().setFromObject(model);
+          const size = bounds.getSize(new THREE.Vector3());
+          const center = bounds.getCenter(new THREE.Vector3());
+          const horizontalSize = Math.max(size.x, size.z);
+          const scale = horizontalSize > 0 ? postwarCityFillSize / horizontalSize : 1;
+
+          model.scale.setScalar(scale);
+          model.position.set(
+            -center.x * scale,
+            0,
+            -center.z * scale
+          );
+          model.traverse((object) => {
+            if (object.isMesh) {
+              object.castShadow = true;
+              object.receiveShadow = true;
+            }
+          });
+          postwarCity.add(model);
+          postwarCity.updateMatrixWorld(true);
+
+          const placedBounds = new THREE.Box3().setFromObject(postwarCity);
+          model.position.y -= placedBounds.min.y;
+          postwarCity.updateMatrixWorld(true);
+          postwarCityLoaded = true;
+        }
+      );
 
       const ammoCrates = [];
       const cratePositions = [[-5, 5], [5, -5]];
@@ -566,7 +625,7 @@
       function createRobot(type, x, z) {
         const stats = enemyTypes[type];
         const root = new THREE.Group();
-        root.position.set(x, 0, z);
+        root.position.set(x, groundHeightAt(x, z), z);
         root.scale.setScalar(stats.scale);
         root.userData.type = type;
         root.userData.typeName = stats.name;
@@ -786,7 +845,7 @@
         for (const enemy of enemies) disposeRobot(enemy);
         enemies.length = 0;
         for (const crate of ammoCrates) crate.userData.used = false;
-        camera.position.set(0, 1.65, 8);
+        camera.position.set(0, groundHeightAt(0, 8) + 1.65, 8);
         yaw = 0;
         pitch = 0;
         camera.rotation.set(0, 0, 0);
@@ -1056,6 +1115,7 @@
           camera.position.x = THREE.MathUtils.clamp(camera.position.x, -15.5, 15.5);
           camera.position.z = THREE.MathUtils.clamp(camera.position.z, -15.5, 15.5);
         }
+        camera.position.y = groundHeightAt(camera.position.x, camera.position.z) + 1.65;
 
         for (const enemy of enemies) {
           const stats = enemyTypes[enemy.userData.type];
@@ -1095,6 +1155,7 @@
               enemy.userData.warningVisible = false;
             }
           }
+          enemy.position.y = groundHeightAt(enemy.position.x, enemy.position.z);
         }
 
         if (tracerTimer > 0) {
