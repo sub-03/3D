@@ -58,6 +58,7 @@
     .stat-label { color: #87a7b8; font-size: 10px; letter-spacing: .16em; }
     .stat-value { margin-top: 3px; font-size: 19px; font-weight: 700; }
     #health-value { color: #78f3d0; }
+    #shield-value { color: #84baff; }
     #kills-value { color: #71dfff; }
 
     .health-track {
@@ -301,8 +302,16 @@
         <div class="health-track"><div id="health-bar"></div></div>
       </div>
       <div>
+        <div class="stat-label">護盾</div>
+        <div class="stat-value" id="shield-value">0</div>
+      </div>
+      <div>
+        <div class="stat-label">技能</div>
+        <div class="stat-value" id="skill-value">無</div>
+      </div>
+      <div>
         <div class="stat-label">已擊破</div>
-        <div class="stat-value" id="kills-value">0 / 6</div>
+        <div class="stat-value" id="kills-value">0 / 5</div>
       </div>
       <div>
         <div class="stat-label">波次</div>
@@ -353,6 +362,7 @@
   <script type="module">
     import * as THREE from "three";
     import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import { clone as cloneSkinnedModel } from "three/addons/utils/SkeletonUtils.js";
 
     (() => {
       const mount = document.querySelector("#game");
@@ -362,6 +372,8 @@
       const actionButton = document.querySelector("#action-button");
       const healthValue = document.querySelector("#health-value");
       const healthBar = document.querySelector("#health-bar");
+      const shieldValue = document.querySelector("#shield-value");
+      const skillValue = document.querySelector("#skill-value");
       const killsValue = document.querySelector("#kills-value");
       const waveValue = document.querySelector("#wave-value");
       const scoreValue = document.querySelector("#score-value");
@@ -381,9 +393,9 @@
         [-12, -4], [12, -4], [-12, 5], [12, 5]
       ];
       const waveTypes = [
-        ["scout", "assault", "scout", "assault", "heavy", "heavy"],
-        ["scout", "scout", "assault", "assault", "heavy", "heavy", "scout", "assault"],
-        ["scout", "assault", "scout", "assault", "heavy", "heavy", "scout", "assault", "heavy", "scout"]
+        ["scout", "assault", "scout", "heavy", "assault"],
+        ["scout", "heavy", "assault", "scout", "heavy"],
+        ["heavy", "scout", "assault", "heavy", "scout"]
       ];
       const magazineSize = 12;
       const reloadDuration = 1.4;
@@ -396,6 +408,16 @@
       camera.position.set(0, 1.65, 12);
       camera.rotation.order = "YXZ";
       const gltfLoader = new GLTFLoader();
+      let enemyModelPromise = null;
+
+      function loadEnemyModel() {
+        if (!enemyModelPromise) {
+          enemyModelPromise = new Promise((resolve, reject) => {
+            gltfLoader.load("assets/emey.glb", resolve, undefined, reject);
+          });
+        }
+        return enemyModelPromise;
+      }
 
       const weaponHolder = new THREE.Group();
       weaponHolder.position.set(0.36, -0.28, -0.72);
@@ -526,6 +548,10 @@
       scene.add(industrialScenes);
       industrialScenes.visible = true;
       const obstacleBounds = [];
+      let industrialModelsLoaded = 0;
+      const industrialModelsTotal = 18;
+      let industrialModelsReady = false;
+      let pendingEnemySpawn = false;
 
       function addObstacleBounds(object, padding = 0.15) {
         object.updateMatrixWorld(true);
@@ -544,6 +570,92 @@
           x + radius > box.minX && x - radius < box.maxX &&
           z + radius > box.minZ && z - radius < box.maxZ
         );
+      }
+
+      function hasClearLine(startX, startZ, endX, endZ) {
+        const distance = Math.hypot(endX - startX, endZ - startZ);
+        const steps = Math.max(1, Math.ceil(distance / 0.5));
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          const x = THREE.MathUtils.lerp(startX, endX, t);
+          const z = THREE.MathUtils.lerp(startZ, endZ, t);
+          if (isBlockedPosition(x, z, 0.7)) return false;
+        }
+        return true;
+      }
+
+      function findSafeEnemyPosition(startX, startZ) {
+        const candidates = [[startX, startZ]];
+        for (let radius = 1.25; radius <= 12; radius += 1.25) {
+          for (let angle = 0; angle < Math.PI * 2; angle += Math.PI / 8) {
+            candidates.push([
+              startX + Math.cos(angle) * radius,
+              startZ + Math.sin(angle) * radius
+            ]);
+          }
+        }
+        return candidates.find(([x, z]) => !isBlockedPosition(x, z, 0.7))
+          || [0, -14];
+      }
+
+      function findObstaclePath(startX, startZ, endX, endZ) {
+        const gridSize = 1.25;
+        const gridMin = -16;
+        const gridMax = 16;
+        const gridCount = Math.round((gridMax - gridMin) / gridSize);
+
+        function toGrid(value) {
+          return THREE.MathUtils.clamp(Math.round((value - gridMin) / gridSize), 0, gridCount);
+        }
+
+        function toWorld(value) {
+          return gridMin + value * gridSize;
+        }
+
+        const start = [toGrid(startX), toGrid(startZ)];
+        const goal = [toGrid(endX), toGrid(endZ)];
+        const open = [];
+        const cameFrom = new Map();
+        const costs = new Map();
+        const startKey = `${start[0]},${start[1]}`;
+        const goalKey = `${goal[0]},${goal[1]}`;
+        open.push({ x: start[0], z: start[1], f: 0 });
+        costs.set(startKey, 0);
+
+        while (open.length > 0) {
+          open.sort((a, b) => a.f - b.f);
+          const current = open.shift();
+          const currentKey = `${current.x},${current.z}`;
+          if (currentKey === goalKey) {
+            const path = [];
+            let key = goalKey;
+            while (key !== startKey) {
+              const [x, z] = key.split(",").map(Number);
+              path.push([toWorld(x), toWorld(z)]);
+              key = cameFrom.get(key);
+              if (!key) return [];
+            }
+            return path.reverse();
+          }
+
+          for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const x = current.x + dx;
+            const z = current.z + dz;
+            if (x < 0 || z < 0 || x > gridCount || z > gridCount) continue;
+            const worldX = toWorld(x);
+            const worldZ = toWorld(z);
+            if (isBlockedPosition(worldX, worldZ, 0.7)) continue;
+
+            const key = `${x},${z}`;
+            const nextCost = costs.get(currentKey) + 1;
+            if (nextCost >= (costs.get(key) ?? Infinity)) continue;
+            costs.set(key, nextCost);
+            cameFrom.set(key, currentKey);
+            const heuristic = Math.abs(goal[0] - x) + Math.abs(goal[1] - z);
+            open.push({ x, z, f: nextCost + heuristic });
+          }
+        }
+        return [];
       }
 
       arena.traverse((object) => {
@@ -569,6 +681,14 @@
             });
             industrialScenes.add(model);
             addObstacleBounds(model);
+            industrialModelsLoaded += 1;
+            if (industrialModelsLoaded === industrialModelsTotal) {
+              industrialModelsReady = true;
+              if (pendingEnemySpawn) {
+                pendingEnemySpawn = false;
+                spawnEnemies();
+              }
+            }
           }
         );
       }
@@ -673,19 +793,23 @@
 
       const enemies = [];
       const impactParticles = [];
+      const pickups = [];
       const particleGeometry = new THREE.SphereGeometry(0.035, 5, 5);
       const particleMaterials = new Map();
       const enemyTypes = {
         scout: {
-          name: "偵察型", health: 1, speed: 2, attackRange: 2.1, attackInterval: 0.9, damage: 5, scale: 0.78,
+          name: "偵察型", health: 1, speed: 1.25, attackRange: 7.5, attackInterval: 1.35, damage: 4, scale: 1,
+          attackMode: "ranged",
           body: 0x54b8b0, armor: 0x254e59, eye: 0x62ffe0, eyeGlow: 0x10a98b, effectColor: 0x62ffe0
         },
         assault: {
-          name: "突擊型", health: 1, speed: 1.15, attackRange: 2.6, attackInterval: 1.05, damage: 8, scale: 1,
+          name: "突擊型", health: 1, speed: 0.72, attackRange: 3.6, attackInterval: 1.3, damage: 6, scale: 1,
+          attackMode: "dash",
           body: 0x738b98, armor: 0x1a303c, eye: 0xff5472, eyeGlow: 0xe51644, effectColor: 0xff5472
         },
         heavy: {
-          name: "重裝型", health: 3, speed: 0.68, attackRange: 3.1, attackInterval: 1.4, damage: 14, scale: 1.22,
+          name: "重裝型", health: 3, speed: 0.43, attackRange: 4.6, attackInterval: 1.75, damage: 10, scale: 1,
+          attackMode: "area",
           body: 0x927c60, armor: 0x422e23, eye: 0xffc15c, eyeGlow: 0xd16b15, effectColor: 0xffc15c
         }
       };
@@ -699,37 +823,37 @@
         root.userData.typeName = stats.name;
         root.userData.health = stats.health;
         root.userData.maxHealth = stats.health;
-        root.userData.lastAttack = 0;
+        root.userData.lastAttack = clock.elapsedTime;
         root.userData.warningVisible = false;
+        root.userData.path = [];
+        root.userData.pathRepathTimer = 0;
+        root.userData.safeSpawn = !isBlockedPosition(x, z, 0.7);
 
-        const bodyMaterial = new THREE.MeshStandardMaterial({
-          color: stats.body, roughness: 0.34, metalness: 0.74
-        });
-        const armorMaterial = new THREE.MeshStandardMaterial({
-          color: stats.armor, roughness: 0.38, metalness: 0.7
-        });
-        const eyeMaterial = new THREE.MeshStandardMaterial({
-          color: stats.eye, emissive: stats.eyeGlow, emissiveIntensity: 2.8
-        });
+        const modelGroup = new THREE.Group();
+        modelGroup.scale.setScalar(0.82);
+        root.add(modelGroup);
+        loadEnemyModel()
+          .then((gltf) => {
+            if (!root.parent) return;
+            const model = cloneSkinnedModel(gltf.scene);
+            model.traverse((object) => {
+              if (!object.isMesh) return;
+              object.castShadow = false;
+              object.receiveShadow = true;
+              object.userData.enemy = root;
+            });
+            modelGroup.add(model);
 
-        const bodySize = type === "heavy" ? [1.05, 1.12, 0.64] : [0.85, 0.95, 0.48];
-        const headSize = type === "scout" ? [0.58, 0.44, 0.5] : [0.7, 0.55, 0.58];
-        addBox(root, bodySize, [0, 1.12, 0], bodyMaterial);
-        addBox(root, headSize, [0, 1.92, 0], armorMaterial);
-        addBox(root, [type === "heavy" ? 0.48 : 0.42, 0.1, 0.08], [0, 1.96, -0.31], eyeMaterial);
-        addBox(root, [0.28, 0.2, 0.3], [-0.56, 1.1, 0], armorMaterial);
-        addBox(root, [0.28, 0.2, 0.3], [0.56, 1.1, 0], armorMaterial);
-        addBox(root, [0.3, 0.65, 0.34], [-0.25, 0.45, 0], bodyMaterial);
-        addBox(root, [0.3, 0.65, 0.34], [0.25, 0.45, 0], bodyMaterial);
-
-        if (type === "scout") {
-          addBox(root, [0.07, 0.24, 0.07], [0, 2.25, 0], eyeMaterial);
-        } else if (type === "heavy") {
-          addBox(root, [1.22, 0.32, 0.72], [0, 1.2, -0.06], armorMaterial);
-        }
+            if (gltf.animations.length > 0) {
+              const mixer = new THREE.AnimationMixer(model);
+              mixer.clipAction(gltf.animations[0]).play();
+              root.userData.mixer = mixer;
+            }
+          })
+          .catch((error) => console.error("無法載入敵人模型 emey.glb:", error));
 
         const healthBar = new THREE.Group();
-        healthBar.position.set(0, type === "heavy" ? 3.05 : 2.75, 0);
+        healthBar.position.set(0, 2.75, 0);
         const healthBack = new THREE.Mesh(
           new THREE.PlaneGeometry(1.05, 0.11),
           new THREE.MeshBasicMaterial({ color: 0x26343d, transparent: true, opacity: 0.92, depthTest: false })
@@ -770,17 +894,38 @@
       }
 
       function spawnEnemies() {
+        if (!industrialModelsReady) {
+          pendingEnemySpawn = true;
+          return;
+        }
         const types = waveTypes[wave - 1];
         enemyCount = types.length;
         killsInWave = 0;
         const openSpawnPoints = spawnPoints.filter(([x, z]) => !isBlockedPosition(x, z, 0.7));
-        types.forEach((type, index) => {
-          let [x, z] = spawnPoints[index];
-          if (isBlockedPosition(x, z, 0.7) && openSpawnPoints.length > 0) {
-            [x, z] = openSpawnPoints[index % openSpawnPoints.length];
-          } else if (isBlockedPosition(x, z, 0.7)) {
-            [x, z] = [0, -10];
+        const fallbackSpawnPoints = [];
+        for (let z = -14; z <= 14; z += 2) {
+          for (let x = -14; x <= 14; x += 2) {
+            if (!isBlockedPosition(x, z, 1.1) && fallbackSpawnPoints.length < 40) {
+              fallbackSpawnPoints.push([x, z]);
+            }
           }
+        }
+        const safeSpawnPoints = openSpawnPoints.length > 0
+          ? openSpawnPoints
+          : fallbackSpawnPoints;
+        const shuffledSpawnPoints = openSpawnPoints
+          .map((point) => ({ point, order: Math.random() }))
+          .sort((a, b) => a.order - b.order)
+          .map(({ point }) => point);
+        const shuffledFallbackPoints = fallbackSpawnPoints
+          .map((point) => ({ point, order: Math.random() }))
+          .sort((a, b) => a.order - b.order)
+          .map(({ point }) => point);
+        types.forEach((type, index) => {
+          const spawnPoint = shuffledSpawnPoints[index]
+            || shuffledFallbackPoints[index]
+            || safeSpawnPoints[index % Math.max(1, safeSpawnPoints.length)];
+          const [x, z] = spawnPoint;
           createRobot(type, x, z);
         });
       }
@@ -798,6 +943,7 @@
 
       function disposeRobot(robot) {
         scene.remove(robot);
+        if (robot.userData.mixer) robot.userData.mixer.stopAllAction();
         robot.traverse((object) => {
           if (!object.isMesh) return;
           object.geometry.dispose();
@@ -833,6 +979,69 @@
         }
       }
 
+      function createEnemyAttackEffect(enemy, mode) {
+        const position = enemy.position.clone();
+        position.y += 1.1;
+        if (mode === "ranged") {
+          const target = camera.position.clone();
+          target.y -= 0.15;
+          const geometry = new THREE.BufferGeometry().setFromPoints([position, target]);
+          const line = new THREE.Line(
+            geometry,
+            new THREE.LineBasicMaterial({ color: enemyTypes[enemy.userData.type].effectColor })
+          );
+          scene.add(line);
+          setTimeout(() => {
+            scene.remove(line);
+            geometry.dispose();
+            line.material.dispose();
+          }, 180);
+        } else if (mode === "dash") {
+          createParticleBurst(position, enemyTypes[enemy.userData.type].effectColor, 12, 3.2, 0.35);
+        } else {
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(0.8, 1.1, 32),
+            new THREE.MeshBasicMaterial({
+              color: enemyTypes[enemy.userData.type].effectColor,
+              transparent: true,
+              opacity: 0.9,
+              side: THREE.DoubleSide,
+              depthWrite: false
+            })
+          );
+          ring.rotation.x = -Math.PI / 2;
+          ring.position.copy(enemy.position);
+          ring.position.y += 0.08;
+          scene.add(ring);
+          setTimeout(() => {
+            scene.remove(ring);
+            ring.geometry.dispose();
+            ring.material.dispose();
+          }, 420);
+        }
+      }
+
+      function performEnemyAttack(enemy, mode) {
+        const stats = enemyTypes[enemy.userData.type];
+        createEnemyAttackEffect(enemy, mode);
+        if (mode === "dash") {
+          const dashDirection = new THREE.Vector3(
+            camera.position.x - enemy.position.x,
+            0,
+            camera.position.z - enemy.position.z
+          );
+          if (dashDirection.lengthSq() > 0) {
+            dashDirection.normalize();
+            const dashTarget = enemy.position.clone().addScaledVector(dashDirection, 2.4);
+            if (!isBlockedPosition(dashTarget.x, dashTarget.z, 0.7)) {
+              enemy.position.x = dashTarget.x;
+              enemy.position.z = dashTarget.z;
+            }
+          }
+        }
+        damagePlayer(stats.damage);
+      }
+
       function updateParticleBursts(delta) {
         for (let i = impactParticles.length - 1; i >= 0; i--) {
           const particle = impactParticles[i];
@@ -849,6 +1058,60 @@
         }
       }
 
+      function createPickup(position) {
+        const roll = Math.random();
+        const type = roll < 0.34 ? "health" : roll < 0.68 ? "shield" : "skill";
+        const color = type === "health" ? 0x78f3d0 : type === "shield" ? 0x84baff : 0xffd86b;
+        const mesh = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.28, 0),
+          new THREE.MeshStandardMaterial({
+            color,
+            emissive: color,
+            emissiveIntensity: 1.8,
+            roughness: 0.25,
+            metalness: 0.35
+          })
+        );
+        const safePosition = isBlockedPosition(position.x, position.z, 0.7)
+          ? findSafeEnemyPosition(position.x, position.z)
+          : [position.x, position.z];
+        mesh.position.set(safePosition[0], 0.65, safePosition[1]);
+        mesh.userData.type = type;
+        mesh.userData.baseY = mesh.position.y;
+        scene.add(mesh);
+        pickups.push(mesh);
+      }
+
+      function collectPickup(pickup) {
+        if (pickup.userData.type === "health") {
+          const healed = Math.min(25, 100 - health);
+          health += healed;
+          showCombatNotice(`生命藥水 +${healed}`, 1.2);
+        } else if (pickup.userData.type === "shield") {
+          shield = Math.min(50, shield + 25);
+          showCombatNotice("護盾充能 +25", 1.2);
+        } else {
+          skillActiveUntil = clock.elapsedTime + 8;
+          showCombatNotice("技能啓動：快速射擊 8 秒", 1.5);
+        }
+        scene.remove(pickup);
+        pickup.geometry.dispose();
+        pickup.material.dispose();
+        updateHud();
+      }
+
+      function updatePickups(delta, elapsed) {
+        for (let i = pickups.length - 1; i >= 0; i--) {
+          const pickup = pickups[i];
+          pickup.rotation.y += delta * 1.8;
+          pickup.position.y = pickup.userData.baseY + Math.sin(elapsed * 3) * 0.12;
+          if (camera.position.distanceTo(pickup.position) <= 2.1) {
+            collectPickup(pickup);
+            pickups.splice(i, 1);
+          }
+        }
+      }
+
       const raycaster = new THREE.Raycaster();
       const clock = new THREE.Clock();
       const keys = new Set();
@@ -856,6 +1119,8 @@
       let yaw = 0;
       let pitch = 0;
       let health = 100;
+      let shield = 0;
+      let skillActiveUntil = 0;
       let kills = 0;
       let killsInWave = 0;
       let totalKills = 0;
@@ -902,6 +1167,8 @@
 
       function updateHud() {
         healthValue.textContent = String(health);
+        shieldValue.textContent = String(shield);
+        skillValue.textContent = clock.elapsedTime < skillActiveUntil ? "快速射擊" : "無";
         healthBar.style.width = `${health}%`;
         healthBar.style.background = health <= 30
           ? "linear-gradient(90deg, #ff3d61, #ff8e9f)"
@@ -937,12 +1204,20 @@
       function resetGame() {
         for (const enemy of enemies) disposeRobot(enemy);
         enemies.length = 0;
+        for (const pickup of pickups) {
+          scene.remove(pickup);
+          pickup.geometry.dispose();
+          pickup.material.dispose();
+        }
+        pickups.length = 0;
         for (const crate of ammoCrates) crate.userData.used = false;
         camera.position.set(0, groundHeightAt(0, 12) + 1.65, 12);
         yaw = 0;
         pitch = 0;
         camera.rotation.set(0, 0, 0);
         health = 100;
+        shield = 0;
+        skillActiveUntil = 0;
         kills = 0;
         killsInWave = 0;
         totalKills = 0;
@@ -984,15 +1259,21 @@
         }
         running = true;
         overlay.hidden = true;
-        const lockRequest = renderer.domElement.requestPointerLock();
-        if (lockRequest && typeof lockRequest.catch === "function") {
-          lockRequest.catch(() => {
-            if (!started || gameOver) return;
-            pointerLockFallback = true;
-            running = true;
-            hint.textContent = "WASD 移動 · 按住左鍵拖曳瞄準 · 左鍵射擊 · R 換彈 · E 補彈 · ESC 暫停";
-            overlay.hidden = true;
-          });
+        try {
+          const lockRequest = renderer.domElement.requestPointerLock();
+          if (lockRequest && typeof lockRequest.catch === "function") {
+            lockRequest.catch(() => {
+              if (!started || gameOver) return;
+              pointerLockFallback = true;
+              running = true;
+              hint.textContent = "WASD 移動 · 按住左鍵拖曳瞄準 · 左鍵射擊 · R 換彈 · E 補彈 · ESC 暫停";
+              overlay.hidden = true;
+            });
+          }
+        } catch {
+          pointerLockFallback = true;
+          running = true;
+          hint.textContent = "WASD 移動 · 按住左鍵拖曳瞄準 · 左鍵射擊 · R 換彈 · E 補彈 · ESC 暫停";
         }
       });
 
@@ -1068,7 +1349,8 @@
       function shoot() {
         if (!running || isReloading) return;
         const now = performance.now();
-        if (now - lastShot < 220) return;
+        const shotInterval = clock.elapsedTime < skillActiveUntil ? 120 : 220;
+        if (now - lastShot < shotInterval) return;
         if (ammoInMagazine === 0) {
           showCombatNotice("彈匣已空 · 按 R 換彈", 1.3);
           return;
@@ -1120,6 +1402,7 @@
           if (remainingHealth <= 0) {
             const burstPosition = hitEnemy.position.clone().add(new THREE.Vector3(0, 1.25, 0));
             createParticleBurst(burstPosition, hitStats.effectColor, 20, 4.5, 0.65);
+            createPickup(burstPosition);
             crosshair.classList.add("kill");
             killFlash.classList.add("active");
             killFlashTimer = 0.14;
@@ -1156,7 +1439,9 @@
       document.addEventListener("contextmenu", (event) => event.preventDefault());
 
       function damagePlayer(amount) {
-        health = Math.max(0, health - amount);
+        const absorbed = Math.min(shield, amount);
+        shield -= absorbed;
+        health = Math.max(0, health - (amount - absorbed));
         updateHud();
         damageFlash.classList.add("active");
         flashTimer = 0.16;
@@ -1176,7 +1461,12 @@
       }
 
       function update(delta, elapsed) {
+        for (const enemy of enemies) {
+          if (enemy.userData.mixer) enemy.userData.mixer.update(delta);
+        }
         updateParticleBursts(delta);
+        updatePickups(delta, elapsed);
+        skillValue.textContent = elapsed < skillActiveUntil ? "快速射擊" : "無";
         if (killFlashTimer > 0) {
           killFlashTimer -= delta;
           if (killFlashTimer <= 0) killFlash.classList.remove("active");
@@ -1228,43 +1518,54 @@
 
         for (const enemy of enemies) {
           const stats = enemyTypes[enemy.userData.type];
+          if (isBlockedPosition(enemy.position.x, enemy.position.z, 0.7)) {
+            const safeSpawn = findSafeEnemyPosition(enemy.position.x, enemy.position.z);
+            enemy.position.set(safeSpawn[0], groundHeightAt(safeSpawn[0], safeSpawn[1]) + 0.02, safeSpawn[1]);
+            enemy.userData.path = [];
+            enemy.userData.pathRepathTimer = 0;
+          }
           const dx = camera.position.x - enemy.position.x;
           const dz = camera.position.z - enemy.position.z;
           const distance = Math.hypot(dx, dz);
+          const approachStopRange = Math.max(0.45, stats.attackRange - 1.65);
           enemy.rotation.y = Math.atan2(dx, dz);
           if (enemy.userData.healthBar) {
             enemy.userData.healthBar.lookAt(camera.position);
           }
-          if (distance > stats.attackRange) {
-            const step = Math.min(stats.speed * delta, distance - stats.attackRange);
-            const nextX = enemy.position.x + (dx / distance) * step;
-            const nextZ = enemy.position.z + (dz / distance) * step;
-            if (!isBlockedPosition(nextX, enemy.position.z, 0.7)) {
-              enemy.position.x = nextX;
-            } else if (!isBlockedPosition(nextX, nextZ, 0.7)) {
-              enemy.position.x = nextX;
-              enemy.position.z = nextZ;
+          if (distance > approachStopRange) {
+            enemy.userData.pathRepathTimer -= delta;
+            if (enemy.userData.pathRepathTimer <= 0 || enemy.userData.path.length === 0) {
+              enemy.userData.path = hasClearLine(enemy.position.x, enemy.position.z, camera.position.x, camera.position.z)
+                ? []
+                : findObstaclePath(enemy.position.x, enemy.position.z, camera.position.x, camera.position.z);
+              enemy.userData.pathRepathTimer = 0.45;
             }
-            if (!isBlockedPosition(enemy.position.x, nextZ, 0.7)) enemy.position.z = nextZ;
-            if (isBlockedPosition(enemy.position.x, enemy.position.z, 0.7)) {
-              const side = enemies.indexOf(enemy) % 2 === 0 ? 1 : -1;
-              const candidates = [
-                [enemy.position.x + step * side, enemy.position.z],
-                [enemy.position.x - step * side, enemy.position.z],
-                [enemy.position.x, enemy.position.z + step * side],
-                [enemy.position.x, enemy.position.z - step * side]
-              ];
-              for (const [candidateX, candidateZ] of candidates) {
-                if (!isBlockedPosition(candidateX, candidateZ, 0.7)) {
-                  enemy.position.x = candidateX;
-                  enemy.position.z = candidateZ;
-                  break;
-                }
+
+            let moveTargetX = camera.position.x;
+            let moveTargetZ = camera.position.z;
+            if (enemy.userData.path.length > 0) {
+              [moveTargetX, moveTargetZ] = enemy.userData.path[0];
+              if (Math.hypot(moveTargetX - enemy.position.x, moveTargetZ - enemy.position.z) < 0.5) {
+                enemy.userData.path.shift();
+                if (enemy.userData.path.length > 0) [moveTargetX, moveTargetZ] = enemy.userData.path[0];
               }
             }
-            enemy.userData.warningRing.visible = false;
-            enemy.userData.warningVisible = false;
-          } else {
+
+            const moveDistance = Math.hypot(moveTargetX - enemy.position.x, moveTargetZ - enemy.position.z);
+            const step = Math.min(stats.speed * delta, moveDistance);
+            if (moveDistance > 0) {
+              const nextX = enemy.position.x + ((moveTargetX - enemy.position.x) / moveDistance) * step;
+              const nextZ = enemy.position.z + ((moveTargetZ - enemy.position.z) / moveDistance) * step;
+              if (!isBlockedPosition(nextX, nextZ, 0.7)) {
+                enemy.position.x = nextX;
+                enemy.position.z = nextZ;
+              } else {
+                enemy.userData.pathRepathTimer = 0;
+              }
+            }
+          }
+
+          if (distance <= stats.attackRange) {
             const timeUntilAttack = stats.attackInterval - (elapsed - enemy.userData.lastAttack);
             const warningRing = enemy.userData.warningRing;
             if (timeUntilAttack > 0 && timeUntilAttack <= 0.75) {
@@ -1280,14 +1581,35 @@
               warningRing.visible = false;
               enemy.userData.warningVisible = false;
               enemy.userData.lastAttack = elapsed;
-              damagePlayer(stats.damage);
+              performEnemyAttack(enemy, stats.attackMode);
               if (!running) break;
             } else {
               warningRing.visible = false;
               enemy.userData.warningVisible = false;
             }
+          } else {
+            enemy.userData.warningRing.visible = false;
+            enemy.userData.warningVisible = false;
           }
           enemy.position.y = groundHeightAt(enemy.position.x, enemy.position.z);
+
+          const minimumEnemyDistance = 1.15;
+          for (const otherEnemy of enemies) {
+            if (otherEnemy === enemy) continue;
+            const offsetX = enemy.position.x - otherEnemy.position.x;
+            const offsetZ = enemy.position.z - otherEnemy.position.z;
+            const offsetDistance = Math.hypot(offsetX, offsetZ);
+            if (offsetDistance >= minimumEnemyDistance) continue;
+            const pushDistance = (minimumEnemyDistance - offsetDistance) * 0.5;
+            const directionX = offsetDistance === 0 ? 1 : offsetX / offsetDistance;
+            const directionZ = offsetDistance === 0 ? 0 : offsetZ / offsetDistance;
+            const pushX = enemy.position.x + directionX * pushDistance;
+            const pushZ = enemy.position.z + directionZ * pushDistance;
+            if (!isBlockedPosition(pushX, pushZ, 0.7)) {
+              enemy.position.x = pushX;
+              enemy.position.z = pushZ;
+            }
+          }
         }
 
         if (tracerTimer > 0) {
